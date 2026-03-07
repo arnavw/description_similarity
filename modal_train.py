@@ -1,105 +1,51 @@
-import os
-import shutil
-import time
+import asyncio
+import subprocess
 
-import torch
-from config import Config
-from datasets import load_dataset, load_from_disk
-from launcher import Launcher
-from modal import App, Image, Secret, Volume, gpu
-from training import add_special_tokens, load_model, train
-
-GPU_CONFIG = gpu.A100(count=4, size="80GB")
-CHECKPOINT_VOLUME = Volume.from_name("checkpoints")
-MODEL = "microsoft/mpnet-base"
-CHECKPOINT_DIR = "/checkpoints"
-CACHE_PATH = "/cache"
-SAVE_DIR = f"{CHECKPOINT_DIR}/triplets-mpnet"
-
-DATASET_NAME = "triplets_dataset"
-DATASET_DIR = "/data"
-DATASET_VOLUME = Volume.from_name("dataset-testing")
-
-WANDB_PROJECT = f"{MODEL}-finetune"
-WANDB_RUN = f"{MODEL}-finetune-{time.strftime('%Y%m%d-%H%M%S')}"
-
-app = App("mpnet-base-finetune")
-
-
-def download_model():
-    from transformers import AutoModel, AutoTokenizer
-
-    tokenizer = AutoTokenizer.from_pretrained(MODEL, use_fast=True)
-    add_special_tokens(tokenizer)
-
-    model = AutoModel.from_pretrained(MODEL)
-    model.resize_token_embeddings(len(tokenizer))
-
-    tokenizer.save_pretrained(CACHE_PATH, safe_serialization=True)
-    model.save_pretrained(CACHE_PATH, safe_serialization=True)
-
+import modal
 
 image = (
-    Image.from_registry("nvidia/cuda:12.1.1-devel-ubuntu22.04", add_python="3.10")
-    .pip_install("uv")
-    .run_commands(
-        "uv pip install --system --compile-bytecode pydantic==2.7.2 fastapi==0.111.0 wandb datasets torch pytorch_metric_learning transformers sentencepiece tqdm"
-    )
-    .run_function(download_model)
-    # .env({"NCCL_DEBUG": "INFO"})
+    modal.Image.from_registry("nvidia/cuda:13.0.2-devel-ubuntu22.04", add_python="3.12")
+    .uv_sync(groups=["flash-attn"])
+    .add_local_python_source("train")
+    .add_local_dir("train/jobs", "/root/train/jobs")
 )
 
-
-@app.function(
+app = modal.App(
+    "similarity-experiments",
     image=image,
-    gpu=GPU_CONFIG,
-    volumes={CHECKPOINT_DIR: CHECKPOINT_VOLUME, DATASET_DIR: DATASET_VOLUME},
-    secrets=[Secret.from_name("wandb")],
-    timeout=86400,
+    secrets=[
+        modal.Secret.from_name("arnav-hf-secret"),
+        modal.Secret.from_name("wandb"),
+    ],
 )
-def run_train():
-    config = Config(
-        checkpoint_dir=CHECKPOINT_DIR, cache_path=CACHE_PATH, save_dir=SAVE_DIR
+
+GPU_COUNT = 4
+GPU = f"H100:{GPU_COUNT}"
+JOBS = ["abstract-sim-paper"]
+
+
+@app.function(gpu=GPU, timeout=24 * 60 * 60)
+async def train(job: str):
+    process = subprocess.Popen(
+        [
+            "torchrun",
+            f"--nproc_per_node={GPU_COUNT}",
+            "train/main.py",
+            f"train/jobs/{job}.yaml",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
     )
-    train_dataset = load_from_disk(f"{DATASET_DIR}/{DATASET_NAME}")
 
-    launcher = Launcher(train, config)
-    launcher.launch(train_dataset)
+    for line in process.stdout:
+        print(line, end="")
+    process.wait()
 
-
-@app.function(
-    image=image,
-    volumes={CHECKPOINT_DIR: CHECKPOINT_VOLUME},
-    timeout=600,
-)
-def convert_to_hf():
-    config = Config(
-        checkpoint_dir=CHECKPOINT_DIR, cache_path=CACHE_PATH, save_dir=SAVE_DIR
-    )
-
-    save_dir = f"{config.save_dir}/hf"
-
-    if os.path.exists(save_dir):
-        shutil.rmtree(save_dir)
-    os.makedirs(save_dir, exist_ok=True)
-
-    model, tokenizer = load_model(config.cache_path)
-
-    state_dict = torch.load(f"{config.save_dir}/model.pt")
-    state_dict = {k.replace("module.", ""): v for k, v in state_dict.items()}
-
-    model.load_state_dict(state_dict)
-
-    model.save_pretrained(save_dir)
-    tokenizer.save_pretrained(save_dir)
-
-    print("saved")
-
-    CHECKPOINT_VOLUME.commit()
-
+    if process.returncode != 0:
+        raise subprocess.CalledProcessError(process.returncode, process.args)
 
 
 @app.local_entrypoint()
-def main():
-    run_train.remote()
-    convert_to_hf.remote()
+async def main():
+    await asyncio.gather(*[train.remote.aio(config) for config in JOBS])

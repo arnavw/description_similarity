@@ -1,0 +1,13 @@
+bsize: 1200
+epochs: 10
+hard_negatives_weight: 0.1
+hard_negatives_margin: 1.0
+seed: 13
+temperature: 0.1
+dataset_name: arnavw/abstract-sim-mds
+model_name: answerdotai/ModernBERT-base
+learning_rate: 3e-5
+weight_decay: 1e-6
+wandb_project: similarity-experiments
+wandb_run_name: abstract-sim-paper
+hf_repo_id: arnavw/abstract-sim-model

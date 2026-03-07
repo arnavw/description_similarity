@@ -1,7 +1,22 @@
 [project]
-name = "description-similarity"
+name = "similarity-experiments"
 version = "0.1.0"
-description = "Add your description here"
+description = "Experiments with similarity models"
 readme = "README.md"
+authors = [{ name = "Arnav Wadehra", email = "dolphin.arnav@gmail.com" }]
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+  "modal>=1.3.0.post1",
+  "mosaicml-streaming>=0.10.0",
+  "numpy>=2.4.1",
+  "pydantic-settings>=2.12.0",
+  "torch>=2.9.1",
+  "transformers>=4.57.3",
+  "wandb>=0.23.1",
+]
+
+[dependency-groups]
+dev = ["pyarrow-stubs>=20.0.0.20251215"]
+flash-attn = [
+  "flash-attn @ https://github.com/mjun0812/flash-attention-prebuild-wheels/releases/download/v0.7.16/flash_attn-2.8.3+cu126torch2.10-cp312-cp312-linux_x86_64.whl",
+]
